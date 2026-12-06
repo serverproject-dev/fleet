@@ -1,5 +1,6 @@
 # plan
 
+```
 ├── README.md
 ├── strategy
 │   ├── fleet-inventory.md
@@ -8,3 +9,4 @@
 └── presentations
     ├── meisdataio-Pod-Provider-im-Solid-Okosystem.pptx
     └── Solid-Infrastructure-Executive-Summary.pptx
+```
