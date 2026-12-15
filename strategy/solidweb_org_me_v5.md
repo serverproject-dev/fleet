@@ -1,30 +1,29 @@
 ---
-title: solidweb_org_me_v3
+title: solidweb_org_me_v5
 
 ---
 
-# solidweb.org + solidweb.me — NSS & CSS on the solidweb.app box (v3)
+# solidweb.org + solidweb.me — NSS & CSS on the solidweb.app box (v5)
 
-###### tags: `matthias` `solid` `nss` `css` `debian` `trixie` `pm2` `nginx` `letsencrypt` `cloudflare`
+###### tags: `matthias` `solid` `nss` `css` `debian` `trixie` `pm2` `nginx` `letsencrypt` `hosteurope` `manual-dns-01`
 
 | | |
 |---|---|
-| Host | `92.205.60.157`, IPv6 `2a00:1169:111:43e0::` (unverified, §4.5) · Debian 13 · Node 24.11.0 via nvm (per service user) |
+| Host | `92.205.60.157`, IPv6 `2a00:1169:111:43e0::` (unverified, §4.4) · Debian 13 · Node 24.11.0 via nvm (per service user) |
 | New | Node Solid Server **6.0.0** → `https://solidweb.org` (subdomain pods) · Community Solid Server **7.3.1** → `https://solidweb.me` (suffix pods) · mashlib **3.1.2** |
 | Existing, untouched | JSS `solidweb.app` (3000), Uptime Kuma (3001), Netdata (19999), nginx, certbot, ufw — see *solidweb.app setup v7*: https://hackmd.io/mUFa-EmTTuabimRspyKtcg |
-| Scope | Installation, TLS, nginx, pm2, monitoring, DNS, cutover. Data migration is a separate task; everything installed here is staging until then. |
+| Scope | Installation, TLS (manual), nginx, pm2, monitoring, DNS records, cutover. Data migration is a separate task; everything installed here is staging until then. |
 
 > Placeholders `<…>` stand for secrets. Do not paste real tokens or SMTP passwords into HackMD.
 
-**Changes vs v2**
+**Changes vs v4**
 
-1. All sandbox tests were repeated on **Node 24.11.0** (npm 11.6.1, pm2 7.1.4). Results in §16 and Appendix A.
-2. **CSS memory:** idle RSS measured at 454–551 MB → `max_memory_restart` for CSS is **1G**, not 512M (§9.3). NSS stays at 512M (169 MB measured).
-3. NSS dependency tree triggers `EBADENGINE` warnings on Node 24 (§7.2); servers still run.
-4. The plain `npm install mashlib@3.1.2` works on npm 11.6.1; the `--legacy-peer-deps` fallback was only needed on npm 10.9.
-5. Reset procedure must delete **hidden** files (`.internal` in the CSS data root) (§12.3).
-6. pm2 ecosystem files must be named `*.config.js` (§9.1).
-7. Shortened; explanatory text removed; caveats collected in §16.
+1. Operator-confirmed: the Hosteurope DNS editor accepts wildcard records and several TXT records with the same name (§4, §6.3). Remaining Hosteurope unknowns: minimum TTL, propagation time (§16).
+2. New §6.0 **Files and paths** of Let's Encrypt on the box (`live/` vs `archive/`, why the old `…/archive/…/privkey15.pem` reference breaks at each renewal, which service uses which path).
+3. New §6.7 **boundary to the separate automation task** (what an automation must know; no automation is specified here). Manual certbot stays the procedure for now.
+4. Let's Encrypt dates re-checked against the two announcements: 64-day certificates and a 10-day authorization reuse from 2027-02-10; 45-day certificates and a **7-hour** reuse from 2028-02-16. Unverified statement about a 2029 industry maximum removed.
+5. nginx on Trixie confirmed as 1.26.3 (Debian package tracker); `http2 on;` is supported there.
+6. All fenced code blocks and cross-references of this file were linted/executed (Appendix A, last row).
 
 ## Table of Contents
 
@@ -40,9 +39,9 @@ title: solidweb_org_me_v3
 | CSS | suffix pods, plain HTTP on port 3004, nginx terminates TLS, 50 MB pod quota (enforced) |
 | Process model | one pm2 daemon per user: `nss`, `css` (as `jss`, `kuma` in v7) |
 | E-mail | SendPulse `smtp-pulse.com:465` for both |
-| DNS | Cloudflare, DNS-only (no proxy); `solidweb.app` untouched; no DNSSEC (`dig DS` empty) |
+| DNS | Hosteurope zones unchanged; A/AAAA edited by hand at cutover; no DNSSEC (`dig DS` empty); `solidweb.app` (Cloudflare) untouched |
 | `www.` | 301 to the bare domain (both) |
-| Certificates | Let's Encrypt, DNS-01 via Cloudflare |
+| Certificates | Let's Encrypt, **manual DNS-01** (TXT at Hosteurope), no auto-renewal, renewed by hand every 4 weeks (§6) |
 | Memory limits | NSS 512M, **CSS 1G** (§9.3) |
 | Status page | `https://status.solidweb.app`, covers all three servers |
 | Netdata | existing instance behind basic auth; no new public hostnames |
@@ -85,58 +84,40 @@ v7 removed the default site and sets no `default_server`; nginx then uses the fi
 
 ---
 
-## 4. DNS (Cloudflare)
+## 4. DNS (Hosteurope)
 
-`solidweb.app` is not touched. `solidweb.org` and `solidweb.me` move from Hosteurope DNS to Cloudflare zones.
+The zones stay at Hosteurope; records are edited by hand in the Hosteurope DNS editor, which accepts wildcard records and several TXT records with the same name (confirmed by the operator). No nameserver change, no DNSSEC (`dig DS` empty for both domains). `solidweb.app` (Cloudflare) is not involved. Certificates do not depend on these records (DNS-01, §6).
 
 ### 4.1 Current state
 
 ```bash
 for d in solidweb.org solidweb.me; do
   echo "## $d"; dig +short NS $d
-  for t in A AAAA MX TXT CAA SRV; do echo "== $t"; dig +short $t $d; done
-  dig +short DS $d       # empty = no DNSSEC (confirmed for both)
+  dig +noall +answer A $d; dig +noall +answer AAAA $d      # TTL is the 2nd column
 done
+dig +short A zzz-wildcard-test.solidweb.org                   # NSS pods need a wildcard A record
+dig +short DS solidweb.org; dig +short DS solidweb.me         # empty = no DNSSEC (confirmed)
 ```
 
-Export the complete Hosteurope zone (A, AAAA, CNAME, MX, TXT incl. SPF/DKIM/DMARC, CAA, SRV). Cloudflare's import scan is not authoritative: compare record by record before §4.3.
+Export or screenshot both zones before editing and note the current TTLs.
 
-### 4.2 Create the zones (records still → old server)
-
-| Name | Type | Value | Proxy | TTL |
-|---|---|---|---|---|
-| `solidweb.org` | A | `46.163.118.221` | DNS only | Auto |
-| `*.solidweb.org` | A | `46.163.118.221` | DNS only | Auto |
-| `solidweb.me` | A | `46.163.118.221` | DNS only | Auto |
-
-plus all other existing records unchanged. Auto TTL = 300 s (Cloudflare docs; DNS-only records may use 60 s–1 d).
-
-DNS-only is deliberate: no Cloudflare proxy for WebSockets, upload size limits, caching of authenticated RDF. Consequence: the origin IP is public and not shielded.
-
-### 4.3 Nameserver switch
-
-Set the two Cloudflare nameservers of each zone at Hosteurope. Records are identical, so users see no change.
-
-```bash
-dig +short NS solidweb.org; dig +short NS solidweb.me     # *.ns.cloudflare.com
-dig +short A solidweb.org; dig +short A alice.solidweb.org # still 46.163.118.221
-```
-
-The zones must be active before §6: Let's Encrypt validates DNS-01 against the authoritative nameservers.
-
-### 4.4 API token
-
-Cloudflare → API Tokens → custom token: **Zone → DNS → Edit**, resources: specific zones `solidweb.org` and `solidweb.me` only. Add **Zone → Zone → Read** only if certbot cannot find the zone. An IP restriction on the token must include both IPv4 and IPv6 of the box.
-
-### 4.5 Records at cutover (§14) and IPv6
+### 4.2 Records at cutover (§14)
 
 | Name | Type | Value |
 |---|---|---|
-| `solidweb.org`, `*.solidweb.org`, `solidweb.me` | A | `92.205.60.157` |
-| same three names | AAAA | `2a00:1169:111:43e0::` (only after the check below) |
-| `www.solidweb.me` | CNAME | `solidweb.me` |
+| `solidweb.org` | A | `92.205.60.157` |
+| `*.solidweb.org` | A | `92.205.60.157` |
+| `solidweb.me` | A | `92.205.60.157` |
+| `www.solidweb.me` | A | `92.205.60.157` (a CNAME to `solidweb.me` also works if the editor offers it) |
+| same four names | AAAA | `2a00:1169:111:43e0::` (only after §4.4) |
 
-`www.solidweb.org` needs no record (wildcard A, wildcard certificate, exact-match nginx block).
+`www.solidweb.org` needs no record of its own (wildcard A, wildcard certificate, exact-match nginx block). Until cutover the existing records (old server `46.163.118.221`) stay unchanged.
+
+### 4.3 TTL
+
+Read the current TTL of the A records (§4.1). At least one old TTL **before** cutover lower it to 300 s (or the editor's minimum); restore a longer value once the new setup is stable. With the accepted 2–3 day outage of the old servers the TTL is a convenience, not a requirement. The minimum TTL the Hosteurope editor accepts is unknown.
+
+### 4.4 IPv6 (AAAA): verify first, publish at cutover
 
 An address ending in `::` is valid but unusual for a host. Verify before publishing any AAAA:
 
@@ -170,35 +151,85 @@ Never `sudo npm install -g pm2`.
 
 ---
 
-## 6. Certificates (DNS-01 via Cloudflare)
+## 6. Certificates (Let's Encrypt, manual DNS-01)
+
+Two lineages, issued and renewed by hand:
+
+| Lineage | Names |
+|---|---|
+| `solidweb.org` | `solidweb.org`, `*.solidweb.org` (a wildcard matches one label only; it covers `www.` and all pods) |
+| `solidweb.me` | `solidweb.me`, `www.solidweb.me` |
+
+DNS-01 proves control of the zone by a TXT record `_acme-challenge.<name>`; it works before the names point to this server and is the only challenge type that issues wildcards.
+
+### 6.0 Files and paths
+
+| What | Path |
+|---|---|
+| Certificate lineage (stable names) | `/etc/letsencrypt/live/<cert-name>/{fullchain,privkey,cert,chain}.pem` — **symlinks** to the newest files |
+| Actual files, one set per issuance | `/etc/letsencrypt/archive/<cert-name>/{fullchain,privkey,cert,chain}N.pem`, N = 1, 2, 3, … |
+| Renewal settings (incl. `autorenew`) | `/etc/letsencrypt/renewal/<cert-name>.conf` |
+| Hook scripts | `/etc/letsencrypt/renewal-hooks/{pre,deploy,post}/` |
+
+- `<cert-name>` is what `--cert-name` sets. Always pass it; without it certbot derives the name from the first `-d` and appends `-0001` on a clash.
+- `live/` and `archive/` are readable by root only. nginx (root master process) uses the `live/` paths and re-reads them on reload. NSS runs as user `nss` and uses copies in `/etc/nss/tls/` (§6.4).
+- **Do not point a service at `archive/…/privkeyN.pem`.** The old solidweb.org NSS config did (`archive/solidweb.org/privkey15.pem`, `fullchain15.pem`); the number changes with every issuance, so the config breaks at each renewal. Use `live/` (nginx) or a copy at a fixed path (NSS).
+- Verified in the sandbox: after the first issuance `live/solidweb.org/cert.pem -> ../../archive/solidweb.org/cert1.pem`; after the re-issue the links pointed to `…2.pem`, the `live/` paths stayed the same.
+- Inspect: `certbot certificates`, and
+  `openssl x509 -in /etc/letsencrypt/live/solidweb.org/fullchain.pem -noout -subject -dates -ext subjectAltName`.
+- The certificates of the old servers stay on the old machine; no key material has to be copied to the new box.
+
+### 6.1 Lifetime and cadence
+
+| Period | Default Let's Encrypt lifetime |
+|---|---|
+| until 2027-02-09 | 90 days |
+| from 2027-02-10 | **64 days** (last 90-day certificate expires 2027-05-11) |
+| from 2028-02-16 | **45 days** |
+
+(Let's Encrypt announcements of 2025-12-02 and 2026-10-07, both re-read for this version; later changes are possible.)
+
+An interval of three months does not work: a 90-day certificate renewed at day 90 has no margin, and certificates issued from 2027-02-10 are valid for 64 days. Let's Encrypt advises renewing at about two thirds of the lifetime and states that manual renewal is not recommended; it also advises alerting on missed renewals (§6.6). A fixed **4-week cadence** (28 days) stays within two thirds of 45 days and therefore works through 2028. Per cycle: 2 lineages, up to 2 TXT values for `solidweb.org`.
+
+Not implemented, but available if the manual effort becomes a problem: HTTP-01 for `solidweb.me` (no wildcard needed; works with the normal `certbot.timer`), and a one-time CNAME `_acme-challenge.solidweb.org` to a zone with an API for automated TXT updates.
+
+### 6.2 Commands
 
 ```bash
-cat > /etc/letsencrypt/cloudflare-solid-org-me.ini <<'EOF'
-dns_cloudflare_api_token = <CLOUDFLARE_API_TOKEN_FOR_SOLIDWEB_ORG_AND_ME>
-EOF
-chmod 600 /etc/letsencrypt/cloudflare-solid-org-me.ini
-```
-
-`python3-certbot-dns-cloudflare` is already installed (v7 §10.4). Each lineage stores its own credentials path, so `/etc/letsencrypt/cloudflare.ini` (solidweb.app) is unaffected.
-
-```bash
-# dry run first (staging CA); then repeat without --dry-run
-certbot certonly --dry-run --dns-cloudflare \
-  --dns-cloudflare-credentials /etc/letsencrypt/cloudflare-solid-org-me.ini \
-  --dns-cloudflare-propagation-seconds 30 \
+# first issuance (and every later renewal, see below)
+certbot certonly --manual --preferred-challenges dns --no-autorenew \
   --cert-name solidweb.org -d solidweb.org -d '*.solidweb.org' \
   --agree-tos --email <you@example.com>
 
-certbot certonly --dry-run --dns-cloudflare \
-  --dns-cloudflare-credentials /etc/letsencrypt/cloudflare-solid-org-me.ini \
-  --dns-cloudflare-propagation-seconds 30 \
+certbot certonly --manual --preferred-challenges dns --no-autorenew \
   --cert-name solidweb.me -d solidweb.me -d www.solidweb.me \
   --agree-tos --email <you@example.com>
 ```
 
-Lineages: `solidweb.org` (`solidweb.org`, `*.solidweb.org`), `solidweb.me` (`solidweb.me`, `www.solidweb.me`). A wildcard matches one label only.
+- **Rehearsal (optional):** add `--dry-run` once per lineage (staging CA, no certificate saved) to exercise the TXT workflow at Hosteurope. Failed validations are rate-limited by Let's Encrypt.
+- **Renewal:** the same command plus `--force-renewal`. Without it certbot asks interactively whether to keep or replace the existing certificate (not tested); `--force-renewal` avoids the prompt (tested).
+- **`--no-autorenew` on every run.** Tested: a re-issue without it removed `autorenew = False` from the renewal file (§6.5).
+- Never run `certbot renew --force-renewal` for these lineages: it starts the manual flow and blocks waiting for input (tested).
 
-### NSS certificate copy and renewal hook
+### 6.3 TXT procedure
+
+Observed output for `solidweb.org` + `*.solidweb.org` (certbot 4.0.0): two prompts for the **same name** `_acme-challenge.solidweb.org.` with **two different values**; the second prompt states that the first record must stay. Validation starts only after the last "Press Enter to Continue".
+
+1. For each prompt add a TXT record at Hosteurope: name `_acme-challenge` (zone-relative; some editors want the full name), value exactly as printed, TTL ≤ 300 s. Do not remove earlier values.
+2. Before the last Enter, verify on **every** authoritative nameserver:
+
+```bash
+for ns in $(dig +short NS solidweb.org); do echo "== $ns"; dig +short TXT _acme-challenge.solidweb.org @$ns; done
+```
+
+   All values must be present on all nameservers (Let's Encrypt may query any of them).
+3. Press Enter. Afterwards the TXT values may be deleted (stale values are harmless).
+
+If a recent validation is still reused, certbot may ask for fewer values (observed in the rehearsal: the re-issue asked once). The authorization reuse period is 30 days now, 10 days from 2027-02-10 and 7 hours from 2028-02-16 (from then on every renewal needs all TXT values).
+
+Failure text (observed): `Certbot failed to authenticate some domains (authenticator: manual) … Detail: No TXT records found for DNS challenge`.
+
+### 6.4 NSS certificate copy and deploy script
 
 NSS reads its certificate only at start and cannot read `/etc/letsencrypt/live`.
 
@@ -209,7 +240,7 @@ install -o nss -g nss -m 0644 /etc/letsencrypt/live/solidweb.org/fullchain.pem /
 chown nss:nss /etc/nss/tls && chmod 700 /etc/nss/tls
 ```
 
-`/etc/letsencrypt/renewal-hooks/deploy/nss-solidweb-org.sh`:
+`/etc/letsencrypt/renewal-hooks/deploy/nss-solidweb-org.sh` (same copy, then restarts NSS):
 
 ```bash
 #!/bin/bash
@@ -222,11 +253,41 @@ sudo -u nss bash -c 'source /home/nss/.nvm/nvm.sh && pm2 restart nss'
 
 ```bash
 chmod +x /etc/letsencrypt/renewal-hooks/deploy/nss-solidweb-org.sh
-certbot renew --dry-run                                            # deploy hooks are skipped here
-certbot renew --cert-name solidweb.org --dry-run --run-deploy-hooks # runs the hook (copies certs, restarts nss)
 ```
 
-The existing `post/reload-nginx.sh` hook (v7 §10.5) reloads nginx for the new lineages.
+Tested (sandbox, certbot 4.0.0): a directory deploy hook runs on the **re-issue** with `--force-renewal` (`RENEWED_LINEAGE` and `RENEWED_DOMAINS` set) and **not** on the first issuance; directory post hooks run on both. So the first issuance needs the manual copy above; afterwards the hook covers it. The existing `post/reload-nginx.sh` from v7 reloads nginx; confirm that the new certificate is served (§12.2). Manual run of the hook: `RENEWED_LINEAGE=/etc/letsencrypt/live/solidweb.org /etc/letsencrypt/renewal-hooks/deploy/nss-solidweb-org.sh`.
+
+### 6.5 Interaction with the existing `certbot.timer` (v7)
+
+The timer runs `certbot renew` for all lineages. Tested behaviour for a manual lineage that is due:
+
+| State of the renewal file | `certbot renew` |
+|---|---|
+| `autorenew = False` (set by `--no-autorenew`) | skipped; message "Certificate not yet due for renewal … (skipped)" (wording misleading) |
+| `autorenew` missing/True | starts the manual flow and **blocks** (no return within 30 s, stdin closed) |
+
+A re-issue without `--no-autorenew` drops `autorenew = False` (tested). After every manual run:
+
+```bash
+grep -H autorenew /etc/letsencrypt/renewal/solidweb.org.conf /etc/letsencrypt/renewal/solidweb.me.conf   # both: autorenew = False
+```
+
+If a line is missing, add `autorenew = False` under `[renewalparams]` or re-run with `--no-autorenew`. Check that the timer stays clean: `timeout 120 certbot renew --dry-run < /dev/null`.
+
+### 6.6 Expiry alerts
+
+Without auto-renewal an expiry alert is the only safety net: Kuma certificate-expiry notification at 21, 14 and 7 days, plus a recurring calendar entry every 4 weeks (§13).
+
+### 6.7 Boundary to the separate automation task
+
+Certificate automation is handled outside this document. What an automation has to know:
+
+- Lineages `solidweb.org` and `solidweb.me`; paths of §6.0; names and SANs of §6 header table.
+- Both renewal files carry `autorenew = False` (§6.5). Automation must replace the manual authenticator by re-issuing the lineage with a different authenticator and without `--no-autorenew` (certbot rewrites the renewal file on issuance, §6.5).
+- `certbot certonly --manual` also accepts `--manual-auth-hook` / `--manual-cleanup-hook` for scripted TXT handling (flags present in certbot 4.0.0; not exercised here).
+- The deploy script of §6.4 (`renewal-hooks/deploy/`) runs on automated renewals as well and needs no change; `post/reload-nginx.sh` (v7) reloads nginx.
+- From 2028-02-16 the authorization reuse period is 7 hours: every renewal needs fresh TXT values.
+- Let's Encrypt announced a new challenge type `DNS-PERSIST-01` (TXT record that does not change per renewal); availability was not checked here.
 
 ---
 
@@ -519,7 +580,7 @@ sudo -u css bash -c 'source /home/css/.nvm/nvm.sh && pm2 save'
 systemctl status pm2-nss.service pm2-css.service
 ```
 
-The systemd path (boot start) was not testable in the sandbox. Test the NSS renewal hook after this step (§6).
+The systemd path (boot start) was not testable in the sandbox. Test the deploy script after this step (§6.4).
 
 ### 9.3 Memory
 
@@ -762,14 +823,14 @@ Keep `/var/lib/nss/config`.
 
 | Monitor | Type | Target / check |
 |---|---|---|
-| NSS OIDC | HTTP keyword | `https://solidweb.org/.well-known/openid-configuration`, keyword `issuer`, cert expiry 14 d |
+| NSS OIDC | HTTP keyword | `https://solidweb.org/.well-known/openid-configuration`, keyword `issuer`, certificate-expiry alerts at 21, 14, 7 days (§6.6) |
 | NSS pod | HTTP | `https://<test-pod>.solidweb.org/` (200, or 401 if private) |
-| CSS OIDC | HTTP keyword | `https://solidweb.me/.well-known/openid-configuration`, keyword `issuer`, cert expiry 14 d |
+| CSS OIDC | HTTP keyword | `https://solidweb.me/.well-known/openid-configuration`, keyword `issuer`, certificate-expiry alerts at 21, 14, 7 days (§6.6) |
 | NSS / CSS port | TCP | `127.0.0.1:3003`, `127.0.0.1:3004` |
 | `www` redirects | HTTP | accepted codes 300–399, max redirects 0 |
 | Backups (later) | Push | called by the backup job |
 
-Add the three servers to the existing public status page. The page runs on the monitored host (accepted single point of failure).
+Add the three servers to the existing public status page. Certificate-expiry alerts are the safety net for the manual renewal (§6.6). The page runs on the monitored host (accepted single point of failure).
 
 ### 13.2 Netdata
 
@@ -810,16 +871,16 @@ jobs:
 
 ## 14. Cutover and rollback
 
-Preconditions: nameservers switched (§4.3), §5–§13 done, §12 passed, data migration rehearsed. WebIDs and OIDC keys/accounts live in the data (`.db` for NSS; the CSS data root incl. `.internal`), so data copy and DNS change are done together.
+Preconditions: certificates issued (§6), §5–§13 done, §12 passed, TTL lowered (§4.3), data migration rehearsed. WebIDs and OIDC keys/accounts live in the data (`.db` for NSS; the CSS data root incl. `.internal`), so data copy and DNS change are done together.
 
 1. Stop the old NSS and CSS.
 2. Final data import (separate task); ownership `nss:nss`, `css:css`.
 3. Remove staging lines from `/etc/hosts` (box and client).
-4. Cloudflare: A records → `92.205.60.157`; AAAA only if §4.5 passed; `www.solidweb.me` CNAME.
+4. At Hosteurope set the A records of §4.2 to `92.205.60.157` and add `www.solidweb.me`; AAAA only if §4.4 passed.
 5. Restart NSS/CSS; repeat §12.2 without `--resolve`.
-6. Watch Kuma/Netdata; keep the old machine untouched.
+6. Watch Kuma/Netdata; keep the old machine untouched. Restore the TTL when stable.
 
-**Rollback:** A records back to `46.163.118.221`; delete the new AAAA records and the `www.solidweb.me` CNAME; start the old NSS/CSS. Data written on the new box meanwhile is not on the old one. Before cutover nothing needs rollback.
+**Rollback:** set the A records back to `46.163.118.221`; delete the new AAAA records and `www.solidweb.me`; start the old NSS/CSS. Data written on the new box meanwhile is not on the old one. Before cutover nothing needs rollback.
 
 ---
 
@@ -841,10 +902,11 @@ sudo -u css bash -c 'source /home/css/.nvm/nvm.sh && cd /var/lib/css/app && npm 
 sudo -u css bash -c 'source /home/css/.nvm/nvm.sh && pm2 restart css'
 ```
 
+- Certificates: every 4 weeks, §6.2–§6.5.
 - mashlib only: install the exact version inside the application directory, `pm2 restart`.
 - Ecosystem change: `pm2 startOrReload <file> --env production` then `pm2 save` (`pm2 reload <name>` does not re-read the file).
 - Node upgrade: v7 §16 for users `nss` and `css`; update `interpreter`/`PATH` in both ecosystem files; re-run `pm2 startup`.
-- Further server (`teamid.live`, port 3005): own user, nvm, pm2, certificate lineage, vhost, Kuma/Netdata entries; Cloudflare zone and token scope first.
+- Further server (`teamid.live`, port 3005): own user, nvm, pm2, certificate lineage, vhost, Kuma/Netdata entries; DNS records at the registrar/DNS host of that domain.
 
 Backups (before the migration): `/var/lib/nss/{data,.db,config}`, `/var/lib/css/data`, `/etc/nss`, `/etc/css`, `/etc/nginx`, `/etc/letsencrypt`. Test one restore; add a Kuma push monitor for the job.
 
@@ -852,29 +914,32 @@ Backups (before the migration): `/var/lib/nss/{data,.db,config}`, `/var/lib/css/
 
 ## 16. Caveats
 
-Environment of all tests: sandbox, root user, **Node 24.11.0 / npm 11.6.1** (npm version assumed to match the Node 24.11.0 bundle; not verified), pm2 7.1.4, nginx **1.24.0**, self-signed certificates, no IPv6, no systemd, no Cloudflare/Let's Encrypt/SMTP access.
+Environment of all tests: sandbox, root user, **Node 24.11.0 / npm 11.6.1** (npm version assumed to match the Node 24.11.0 bundle; not verified), pm2 7.1.4, nginx **1.24.0**, self-signed certificates, no IPv6, no systemd. The manual certificate flow ran with **certbot 4.0.0 (acme 4.0.0) against Pebble 2.10.3** (local test ACME server with a mock DNS), driven by a script that plays the operator. No Let's Encrypt, Hosteurope DNS or SMTP access.
 
 **Not verified / limits**
 
+- Hosteurope DNS editor: wildcard A records and several TXT values with the same name are confirmed by the operator (not exercised here); AAAA support, minimum TTL and propagation time to all nameservers are unknown.
+- Real issuance at Let's Encrypt; the interactive keep/replace prompt without `--force-renewal`; behaviour of Trixie's packaged certbot beyond the flags and flows tested.
 - IPv6: nginx `[::]` listeners, AAAA end-to-end, ufw v6, and whether the VM owns `2a00:1169:111:43e0::`.
-- `http2 on;` (needs nginx ≥ 1.25.1; sandbox had 1.24, the sandbox test config omitted `http2 on;`). Per v7, Trixie ships 1.26.3.
-- Real certificate issuance, token scope, renewal and the NSS deploy hook; boot start via systemd; reboot behaviour.
-- E-mail delivery (SendPulse) for both servers; `Secure` flag of the NSS session cookie after login (code reading only).
-- CSS account creation/login and CSS notification WebSockets through nginx (only discovery, static assets, `401` root tested through nginx; pod creation tested on the server directly via a seed config).
+- `http2 on;` needs nginx ≥ 1.25.1; Trixie ships 1.26.3 (Debian package tracker), so it is supported, but the sandbox (nginx 1.24) could not exercise it. Debian's tracker lists open nginx security issues for trixie (e.g. CVE-2026-60005 in `ngx_http_slice_module`, which these configs do not use); apply updates.
+- Boot start via systemd; reboot behaviour; e-mail delivery (SendPulse); `Secure` flag of the NSS session cookie after login (code reading only).
+- CSS account creation/login and CSS notification WebSockets through nginx (discovery, static assets and the `401` root were tested through nginx; pod creation was tested on the server via a seed config).
 - Quota enforcement at 50 MB; the claim that the old solidweb.me had no quota is derived from its config, not from the old server.
-- Long-run stability and real-load memory of both servers; CSS memory measured with empty data.
+- Long-run stability and real-load memory; CSS memory measured with empty data.
 - Netdata option names: master schemas, not the installed version.
+- Let's Encrypt lifetimes are as announced (Oct 2026); the schedule can change.
 
 **Known deviations / risks**
 
+- **Manual renewal is a recurring operational risk:** a missed cycle means an expired certificate on both domains. With 64-day (from 2027-02-10) and 45-day (from 2028-02-16) certificates the cadence is 4 weeks, not 3 months (§6.1).
+- `--no-autorenew` must be passed on every manual run; omitting it re-enables auto-renewal and a due lineage then blocks `certbot renew` (§6.5).
 - CSS memory limit 1G instead of the requested 512M (§9.3).
 - NSS 6.0.0 dependency `@inrupt/solid-client-authn-core@3.1.1` declares Node `^20 || ^22`; Node 24 works in tests but is outside upstream's declared range. The mashlib 3.1.2 override is outside NSS's declared range (`^2.0.0`) and is lost on every NSS update (§15).
-- `npm install` of the override re-resolves part of the dependency tree (observed counts: added 155 / removed 30 / changed 40).
+- `npm install` of the override re-resolves part of the dependency tree (observed: added 155 / removed 30 / changed 40).
 - NSS/CSS listen on all interfaces; protection is ufw only. `proxy_ssl_verify off` on the loopback hop.
-- DNS-only exposes the origin IP; no DDoS shielding.
 - The catch-all changes behaviour of the existing nginx (§10.3); the claim about the current implicit default is inferred.
 - Old data may exceed the new quota; WebIDs depend on identical hostnames, so staging cannot use temporary domains.
-- Sandbox pm2 memory numbers (169/478–551 MB) will differ on the box.
+- Sandbox pm2 memory numbers (169 / 478–551 MB) will differ on the box.
 
 ---
 
@@ -891,12 +956,13 @@ Environment of all tests: sandbox, root user, **Node 24.11.0 / npm 11.6.1** (npm
 | CSS `ignoreFolders.map is not a function` | Old `SizeReporter` override present (§8.2) |
 | CSS blank data browser / 404 `mashlib.min.js` | Wrong path or `cwd` (§8.2, §9.1) |
 | CSS URLs `http://…` | `X-Forwarded-Proto` missing (§10.5) |
+| certbot: `No TXT records found for DNS challenge` | TXT not on all authoritative nameservers yet, wrong name (zone-relative vs full), value typo; verify with `dig … @ns` (§6.3) |
+| `certbot renew` / `certbot.service` hangs or fails | A manual lineage lacks `autorenew = False` (§6.5) |
+| NSS serves the old certificate after a renewal | Deploy script missing, not executable or not run; copy files, `pm2 restart nss` (§6.4) |
+| nginx serves the old certificate | nginx not reloaded: `systemctl reload nginx` (§6.4) |
+| Failures for some clients after AAAA | IPv6 path broken → remove AAAA at Hosteurope (§4.4) |
 | Seeded/old CSS account survives a reset | Hidden `.internal` not deleted (§12.3) |
 | `nginx -t`: `"ssl_stapling" ignored` | Harmless; remove stapling lines |
-| certbot: zone not found | Token scope / add Zone → Read (§4.4) |
-| certbot: DNS-01 fails | Nameservers not switched (§4.3) or raise `--dns-cloudflare-propagation-seconds` |
-| NSS serves old certificate after renewal | Deploy hook missing/not executable (§6) |
-| Failures for some clients after AAAA | IPv6 path broken → remove AAAA (§4.5) |
 
 ---
 
@@ -915,12 +981,20 @@ Environment of all tests: sandbox, root user, **Node 24.11.0 / npm 11.6.1** (npm
 | All 30 imports of old CSS config exist in 7.3.1 | confirmed | package files |
 | CSS `BaseEmailSender` accepts host/port/auth only; CSS uses `Forwarded`/`X-Forwarded-*`; no host-bind option | confirmed | component definition, source, `--help` |
 | nginx redirects (http/https, apex/wildcard/www, both domains), catch-all, `stub_status` | as specified | run (nginx 1.24, IPv4 copy) |
-| certbot 4.0.0 (Trixie version) flags `--dns-cloudflare-credentials`, `--dns-cloudflare-propagation-seconds`, `--cert-name`, `--expand`, `--dry-run`, `--deploy-hook`, `--run-deploy-hooks`; `RENEWED_LINEAGE`; deploy hooks skipped in dry run unless `--run-deploy-hooks`; token needs Zone:DNS:Edit | confirmed | installed package |
+| certbot 4.0.0 manual DNS-01, `solidweb.org` + `*.solidweb.org`, against Pebble 2.10.3 | two prompts at the same name `_acme-challenge.solidweb.org.`, the second with the "do not remove previous" note; certificate issued with both SANs; renewal file: `authenticator = manual`, `pref_challs = dns-01`, `autorenew = False` | run |
+| `certbot renew` on a due lineage | `autorenew = False`: skipped ("not yet due … skipped"); `autorenew` absent: manual flow starts and blocks (no return in 30 s, stdin closed) | run |
+| `certbot renew --force-renewal` on a manual lineage with `autorenew = False` | starts the manual flow and blocks | run |
+| Re-issue `certonly --manual … --force-renewal` for an existing lineage | same live paths, symlinks → `*2.pem`, new serial, 1 TXT value requested (authorization reuse); **`autorenew = False` removed** when `--no-autorenew` was omitted | run |
+| Directory hooks with `certonly` | deploy hook: not on first issuance, runs on re-issue with `RENEWED_LINEAGE` and `RENEWED_DOMAINS`; post hook: runs on both | run |
+| certbot 4.0.0 flags `--manual`, `--preferred-challenges`, `--no-autorenew`, `--force-renewal`, `--cert-name`, `--dry-run`, `--deploy-hook` | present and working | `--help`, runs |
+| Let's Encrypt: 64-day default lifetime and 10-day authorization reuse from 2027-02-10 (last 90-day certificate expires 2027-05-11); 45-day lifetime and 7-hour reuse from 2028-02-16; renew at about 2/3 of lifetime; manual renewal not recommended | confirmed | both announcements (2025-12-02, 2026-10-07) re-read |
 | nginx `http2` directive since 1.25.1 (`listen … http2` deprecated); `ssl_reject_handshake` since 1.19.4 | confirmed | nginx.org docs, release notes |
 | Let's Encrypt ended OCSP; stapling only warns | confirmed | Let's Encrypt announcement, community reports |
-| Cloudflare Auto TTL = 300 s; DNS-only TTL 60 s–1 d | confirmed | Cloudflare docs |
 | Netdata option names (`url`; `path`+`log_type`; `source`; `url`+`status_accepted`; `domains`+`network`; `include`) | confirmed | master config schemas |
 | `EBADENGINE` on Node 24: inrupt authn-core `^20 \|\| ^22`, kvplus-files `^6.0` | observed | npm output |
 | Plain `npm install mashlib@3.1.2` | fails on npm 10.9 (`edgesOut`), succeeds on npm 11.6.1 | run |
+| Debian 13 (trixie, stable) ships nginx 1.26.3 | confirmed | Debian package tracker; supports `http2 on;` (≥ 1.25.1) |
+| Config files of this document vs the configs that were run: CSS config (imports and graph), CSS e-mail config identical; NSS config identical except paths and the e-mail block (`useEmail: true`, SMTP not exercised) | compared | script |
+| Cross-check of this file: 37 fenced blocks (3 JSON parsed, 2 JS `node --check` on Node 24.11.0, 1 YAML parsed, 23 bash `bash -n` with placeholders substituted, 6 nginx blocks assembled and tested with `nginx -t` on 1.24 with `http2 on;` and IPv6 listeners removed); 66 section references all resolve; tables well-formed | no errors | script |
 
-*v3 — solidweb.org + solidweb.me on 92.205.60.157 · Debian 13 · Node 24.11.0 · pm2 · December 2026*
+*v5 — solidweb.org + solidweb.me on 92.205.60.157 · Debian 13 · Node 24.11.0 · pm2 · manual DNS-01 · December 2026*
