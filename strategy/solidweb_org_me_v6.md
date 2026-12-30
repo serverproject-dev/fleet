@@ -1,29 +1,23 @@
----
-title: solidweb_org_me_v5
-
----
-
-# solidweb.org + solidweb.me — NSS & CSS on the solidweb.app box (v5)
+# solidweb.org + solidweb.me — NSS & CSS on the solidweb.app box (v6)
 
 ###### tags: `matthias` `solid` `nss` `css` `debian` `trixie` `pm2` `nginx` `letsencrypt` `hosteurope` `manual-dns-01`
 
 | | |
 |---|---|
 | Host | `92.205.60.157`, IPv6 `2a00:1169:111:43e0::` (unverified, §4.4) · Debian 13 · Node 24.11.0 via nvm (per service user) |
-| New | Node Solid Server **6.0.0** → `https://solidweb.org` (subdomain pods) · Community Solid Server **7.3.1** → `https://solidweb.me` (suffix pods) · mashlib **3.1.2** |
+| New | Node Solid Server **6.1.0** → `https://solidweb.org` (subdomain pods) · Community Solid Server **7.3.1** → `https://solidweb.me` (suffix pods) · mashlib **3.1.2** |
 | Existing, untouched | JSS `solidweb.app` (3000), Uptime Kuma (3001), Netdata (19999), nginx, certbot, ufw — see *solidweb.app setup v7*: https://hackmd.io/mUFa-EmTTuabimRspyKtcg |
 | Scope | Installation, TLS (manual), nginx, pm2, monitoring, DNS records, cutover. Data migration is a separate task; everything installed here is staging until then. |
 
 > Placeholders `<…>` stand for secrets. Do not paste real tokens or SMTP passwords into HackMD.
 
-**Changes vs v4**
+**Changes vs v5**
 
-1. Operator-confirmed: the Hosteurope DNS editor accepts wildcard records and several TXT records with the same name (§4, §6.3). Remaining Hosteurope unknowns: minimum TTL, propagation time (§16).
-2. New §6.0 **Files and paths** of Let's Encrypt on the box (`live/` vs `archive/`, why the old `…/archive/…/privkey15.pem` reference breaks at each renewal, which service uses which path).
-3. New §6.7 **boundary to the separate automation task** (what an automation must know; no automation is specified here). Manual certbot stays the procedure for now.
-4. Let's Encrypt dates re-checked against the two announcements: 64-day certificates and a 10-day authorization reuse from 2027-02-10; 45-day certificates and a **7-hour** reuse from 2028-02-16. Unverified statement about a 2029 industry maximum removed.
-5. nginx on Trixie confirmed as 1.26.3 (Debian package tracker); `http2 on;` is supported there.
-6. All fenced code blocks and cross-references of this file were linted/executed (Appendix A, last row).
+1. NSS target is **6.1.0** (git tag `v6.1.0`, npm release 2026-12-24); §7 rewritten for it.
+2. mashlib override: the plain `npm install` works on npm 11.6.1; the `edgesOut` abort is specific to npm 10.9 (observed with NSS 6.0.0 and 6.1.0).
+3. **Banner removal** (scope: nginx `Server` header, `X-Powered-By`, NSS welcome page): §7.5, §10.1, §10.4, §10.5, §10.8, §12.2. Limits are listed in §16.
+4. **Permissions:** home directories 700, service directories 750, audit command (§11.1); `ssl_session_tickets off` (§10.2).
+5. The document's own configs, ecosystem files and nginx blocks were run together as the unprivileged users `nss`/`css` on Node 24.11.0 (Appendix A).
 
 ## Table of Contents
 
@@ -35,7 +29,7 @@ title: solidweb_org_me_v5
 
 | Topic | Decision |
 |---|---|
-| NSS | subdomain pods, `multiuser: true`, wildcard certificate, own TLS on port 3003 (as on the old box), installed from **git tag `v6.0.0`** |
+| NSS | subdomain pods, `multiuser: true`, wildcard certificate, own TLS on port 3003 (as on the old box), installed from **git tag `v6.1.0`** |
 | CSS | suffix pods, plain HTTP on port 3004, nginx terminates TLS, 50 MB pod quota (enforced) |
 | Process model | one pm2 daemon per user: `nss`, `css` (as `jss`, `kuma` in v7) |
 | E-mail | SendPulse `smtp-pulse.com:465` for both |
@@ -43,6 +37,8 @@ title: solidweb_org_me_v5
 | `www.` | 301 to the bare domain (both) |
 | Certificates | Let's Encrypt, **manual DNS-01** (TXT at Hosteurope), no auto-renewal, renewed by hand every 4 weeks (§6) |
 | Memory limits | NSS 512M, **CSS 1G** (§9.3) |
+| Banners | nginx `server_tokens off`; `X-Powered-By` hidden at nginx; NSS welcome page without version line; optional: `Server` header cleared with headers-more (§10.8). Limits: §16 |
+| Permissions | home dirs 700, `/var/lib/{nss,css}` and `/etc/{nss,css}` 750, secrets 600 (§11.1) |
 | Status page | `https://status.solidweb.app`, covers all three servers |
 | Netdata | existing instance behind basic auth; no new public hostnames |
 | Old servers | `46.163.118.221`; 2–3 days offline at cutover accepted |
@@ -72,7 +68,7 @@ NSS and CSS cannot bind to loopback only (NSS: `app.listen(port)`; CSS: only `--
 ```bash
 ss -tlnp | grep -E ':(3003|3004)\b' || echo "3003/3004 free"
 nginx -v
-nginx -T 2>/dev/null | grep -nE 'server_name|default_server|connection_upgrade|listen '
+nginx -T 2>/dev/null | grep -nE 'server_name|default_server|connection_upgrade|server_tokens|listen '
 free -h; df -h /var /; nproc
 getent passwd jss kuma nss css; systemctl list-units 'pm2-*' --no-pager
 ip -6 addr show scope global
@@ -139,6 +135,7 @@ If `ip` shows another address, use that one. Publish AAAA only if the test passe
 ```bash
 useradd --system --create-home --shell /bin/bash --home-dir /home/nss nss
 useradd --system --create-home --shell /bin/bash --home-dir /home/css css
+chmod 700 /home/nss /home/css
 
 for u in nss css; do
   su - $u -c 'curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.4/install.sh | bash'
@@ -291,25 +288,26 @@ Certificate automation is handled outside this document. What an automation has 
 
 ---
 
-## 7. NSS 6.0.0 (solidweb.org)
+## 7. NSS 6.1.0 (solidweb.org)
 
 ### 7.1 Install from the git tag
 
-The npm tarball `solid-server@6.0.0` contains no dotfiles (no `.acl` templates); start fails with `ENOENT … default-templates/server/.acl`. The git tag has them.
+Tag `v6.1.0` (npm release 2026-12-24). The 6.0.0 npm tarball lacked all dotfiles (start failed with `ENOENT … default-templates/server/.acl`); the 6.1.0 changelog says the package contains them again, and the 6.1.0 tarball does hold `.acl` files (11 counted). The git tag is still used because `npm ci` installs exactly the committed lock file.
 
 ```bash
 mkdir -p /var/lib/nss/data /var/lib/nss/config /var/lib/nss/.db /etc/nss
 chown -R nss:nss /var/lib/nss /etc/nss
+chmod 750 /var/lib/nss /etc/nss
 sudo -u nss bash -c '
   source /home/nss/.nvm/nvm.sh
-  git clone --branch v6.0.0 --depth 1 https://github.com/nodeSolidServer/node-solid-server.git /var/lib/nss/app
+  git clone --branch v6.1.0 --depth 1 https://github.com/nodeSolidServer/node-solid-server.git /var/lib/nss/app
   cd /var/lib/nss/app && npm ci --omit=dev
 '
 ```
 
 ### 7.2 mashlib 3.1.2 override
 
-NSS pins `mashlib ^2.0.0` and resolves it from its own directory (data-browser page and `/mashlib.min.js`), so the override must be installed inside the checkout:
+NSS 6.1.0 depends on `mashlib ^2.2.2` and resolves it from its own directory (data-browser page and `/mashlib.min.js`), so the override must be installed inside the checkout:
 
 ```bash
 sudo -u nss bash -c '
@@ -317,13 +315,13 @@ sudo -u nss bash -c '
   npm install mashlib@3.1.2 --omit=dev --prefer-online
   node -p "require(\"./node_modules/mashlib/package.json\").version"     # 3.1.2
 '
-# fallback if npm aborts with "Cannot read properties of null (reading 'edgesOut')" (seen on npm 10.9):
-#   npm install mashlib@3.1.2 --omit=dev --legacy-peer-deps
+# npm 10.x aborts here with "Cannot read properties of null (reading 'edgesOut')" (observed with npm 10.9.9);
+# in that case:  npm install mashlib@3.1.2 --omit=dev --prefer-online --legacy-peer-deps
 ```
 
-Observed on Node 24.11.0 / npm 11.6.1: both commands exit 0 (override re-resolves part of the tree: "added 155, removed 30, changed 40"). `package.json`/`package-lock.json` of the checkout become modified.
+Observed on Node 24.11.0 / npm 11.6.1: `npm ci` exit 0; the override exit 0 ("added 141, removed 84, changed 41"); `package.json` and `package-lock.json` of the checkout become modified. On npm 10.9.9 the plain command failed and `--legacy-peer-deps` succeeded ("added 124, removed 566, changed 32").
 
-**EBADENGINE warnings** on Node 24 (warnings, not errors): `@inrupt/solid-client-authn-core@3.1.1` declares `node ^20 || ^22`; `kvplus-files@0.0.4` declares `^6.0`. NSS logs `DEP0169` (`url.parse()`) deprecation warnings. NSS started and served correctly on Node 24.11.0 (§16); upstream does not declare Node 24 support.
+**Engine warnings:** on Node 24.11.0 npm prints one `EBADENGINE` block, for `kvplus-files@0.0.4` (declares `^6.0`). NSS itself requires Node ≥ 22.14.0; its Docker image targets Node 22 (6.1.0 changelog). Node 24.11.0 is what was tested here.
 
 ### 7.3 `/etc/nss/config.json`
 
@@ -361,13 +359,14 @@ chown nss:nss /etc/nss/config.json && chmod 600 /etc/nss/config.json
 sudo -u nss bash -c 'source /home/nss/.nvm/nvm.sh && cd /var/lib/nss/app && node bin/solid start --config-file /etc/nss/config.json'   # sanity start, Ctrl+C
 ```
 
-Behaviour (code reading unless noted):
+Behaviour (code reading, re-checked against 6.1.0 unless noted):
 
 - TLS only with `sslKey`/`sslCert`; `Secure` session cookies only then. No trust-proxy handling; listens on all interfaces.
 - At start NSS registers a client against its own `serverUri` over HTTPS (observed). The name must resolve to something that answers → §12.1.
 - Session cookie domain is the parent domain (one login for all pods).
 - `Updates-Via` is derived from `serverUri` (observed: `wss://alice.solidweb.org`, no trailing slash).
-- Username blacklist (525 names, tested): `status www mail admin api login account` blocked; `monitor kuma netdata solid idp relay inbox` not blocked.
+- Username blacklist (525 names, tested with the 6.0.0 install; `config/usernames-blacklist.json` is the same in 6.1.0): `status www mail admin api login account` blocked; `monitor kuma netdata solid idp relay inbox` not blocked.
+- 6.1.0: `ETag`/`Last-Modified` are sent and conditional requests are answered (`304`, §12.2). Request bodies for PATCH and for PUT of `.acl`/`.meta` are limited to 1 MB by default (changelog: `413`); the option `--max-request-body <size>` exists (`options.mjs`) and would go into the pm2 `args`.
 - Port 465 with `"secure": true`; nodemailer 7.0.12 (bundled) also defaults to implicit TLS on 465.
 
 ### 7.4 Data layout (observed, fresh install)
@@ -376,6 +375,15 @@ Behaviour (code reading unless noted):
 /var/lib/nss/data/solidweb.org/        server root
 /var/lib/nss/data/alice.solidweb.org/  pod per hostname
 /var/lib/nss/.db/                      accounts, OIDC keys (migrate together with data)
+```
+
+### 7.5 Welcome page banner
+
+`default-templates/server/index.html` renders the line `Running on Node Solid Server <version>` (with a link to the GitHub release) into `<root>/<hostname>/index.html`. `ensureWelcomePage` creates that file only if it does not exist, so an edit survives restarts (source code). Remove the two lines after the first start and again after the data migration, because a migrated file carries the old server's version:
+
+```bash
+sed -i -e '/<dt>Details<\/dt>/d' -e '/Running on <a href=/d' /var/lib/nss/data/solidweb.org/index.html
+grep -ciE 'node solid server|solid-server|6\.[01]\.[0-9]' /var/lib/nss/data/solidweb.org/index.html    # expected: 0
 ```
 
 ---
@@ -387,6 +395,7 @@ Behaviour (code reading unless noted):
 ```bash
 mkdir -p /var/lib/css/app /var/lib/css/data /etc/css
 chown -R css:css /var/lib/css /etc/css
+chmod 750 /var/lib/css /etc/css
 sudo -u css bash -c '
   source /home/css/.nvm/nvm.sh && cd /var/lib/css/app
   npm init -y
@@ -588,7 +597,8 @@ Measured on Node 24.11.0 with empty data, quota config, mashlib 3.1.2:
 
 | Process | RSS |
 |---|---|
-| NSS (TLS, multiuser) | 169 MB (pm2) |
+| NSS 6.1.0 (TLS, multiuser; pm2, user `nss`) | 160–171 MB (NSS 6.0.0: 169 MB) |
+| CSS 7.3.1 (document config; pm2, user `css`) | 440–478 MB |
 | CSS, idle after start | 478–504 MB; 551 MB after 60 requests |
 | CSS with `--max-old-space-size=256` | 454 MB idle, 463 MB after 60 requests |
 
@@ -602,17 +612,18 @@ Upper bound of all limits: JSS 512 + NSS 512 + CSS 1024 + Kuma 256 = 2.3 GB, plu
 
 New files only; existing vhosts and `snippets/ssl-params.conf` are not modified. Obtain certificates (§6) before enabling the HTTPS blocks. `http2 on;` needs nginx ≥ 1.25.1 (Trixie: 1.26.3 per v7); otherwise use `listen 443 ssl http2;`. `ssl_reject_handshake` needs ≥ 1.19.4.
 
-### 10.1 `/etc/nginx/conf.d/00-connection-upgrade.conf`
+### 10.1 `/etc/nginx/conf.d/00-solid-http.conf`
 
 ```nginx
 map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+server_tokens off;      # http level: no nginx version in the Server header or error pages (also for the existing vhosts)
 ```
 
-NSS announces notifications as `wss://<host>` on `/`, so upgrades must work on the root path.
+NSS announces notifications as `wss://<host>` on `/`, so upgrades must work on the root path. A second `server_tokens` in the same (http) context makes `nginx -t` fail with `"server_tokens" directive is duplicate`; the check in §3 shows whether one exists. `server_tokens off` leaves the header `Server: nginx` (§10.8).
 
 ### 10.2 `/etc/nginx/snippets/ssl-params-solid.conf`
 
-No OCSP stapling (Let's Encrypt ended OCSP; `ssl_stapling` only warns). HSTS without `includeSubDomains; preload` (preload is hard to undo).
+No OCSP stapling (Let's Encrypt ended OCSP; `ssl_stapling` only warns). HSTS without `includeSubDomains; preload` (preload is hard to undo). `ssl_session_tickets off` (resumption uses the shared session cache only).
 
 ```nginx
 ssl_protocols TLSv1.2 TLSv1.3;
@@ -620,6 +631,7 @@ ssl_prefer_server_ciphers on;
 ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256;
 ssl_session_timeout 1d;
 ssl_session_cache shared:SSL:10m;
+ssl_session_tickets off;
 add_header Strict-Transport-Security "max-age=31536000" always;
 add_header X-Frame-Options SAMEORIGIN;
 add_header X-Content-Type-Options nosniff;
@@ -663,6 +675,7 @@ server {
     location / {
         proxy_pass https://127.0.0.1:3003;      # NSS terminates its own TLS
         proxy_http_version 1.1;
+        proxy_hide_header X-Powered-By;          # hides "solid-server/<version>"
         proxy_ssl_server_name on;
         proxy_ssl_name $host;
         proxy_ssl_verify off;                    # peer is the local NSS process
@@ -710,6 +723,7 @@ server {
     location / {
         proxy_pass http://127.0.0.1:3004;
         proxy_http_version 1.1;
+        proxy_hide_header X-Powered-By;          # hides "Community Solid Server"
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -742,6 +756,22 @@ done
 nginx -t && systemctl reload nginx
 ```
 
+### 10.8 Optional: remove the `Server` header completely
+
+`server_tokens off` leaves `Server: nginx`. The module headers-more can clear it. Debian trixie has the package `libnginx-mod-http-headers-more-filter` (1:0.38-2, built for nginx ABI 1.26.3; Debian package pages). Tested in the sandbox with the Ubuntu package for nginx 1.24, not with the Debian package:
+
+```bash
+apt install libnginx-mod-http-headers-more-filter
+nginx -t
+```
+
+```text
+# add to /etc/nginx/conf.d/00-solid-http.conf (http context)
+more_clear_headers Server;
+```
+
+Result in the sandbox: no `Server` header on 200 and 404 responses (the package added its load line under `/etc/nginx/modules-enabled/`). Pages generated by nginx itself (e.g. 502) still print `nginx` in the body. The directive applies to all vhosts.
+
 ---
 
 ## 11. Firewall
@@ -757,6 +787,16 @@ nc -vz -w 3 92.205.60.157 3003; nc -vz -w 3 92.205.60.157 3004
 ```
 
 A provider-side firewall at Hosteurope may exist in addition; not checked.
+
+### 11.1 Permission audit
+
+```bash
+stat -c '%U:%G %a %n' /home/nss /home/css /var/lib/nss /var/lib/css /etc/nss /etc/css /etc/nss/tls \
+  /etc/nss/config.json /etc/nss/tls/privkey.pem /etc/css/email.json
+# expected: nss:nss 700 /home/nss | css:css 700 /home/css | nss:nss 750 /var/lib/nss | css:css 750 /var/lib/css
+#           nss:nss 750 /etc/nss | css:css 750 /etc/css | nss:nss 700 /etc/nss/tls
+#           nss:nss 600 /etc/nss/config.json | nss:nss 600 /etc/nss/tls/privkey.pem | css:css 600 /etc/css/email.json
+```
 
 ---
 
@@ -797,6 +837,12 @@ curl -s -i --max-time 4 --resolve alice.solidweb.org:443:$IP \
   -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" https://alice.solidweb.org/ | head -1                  # 101
 curl -s --resolve alice.solidweb.org:443:$IP https://alice.solidweb.org/mashlib.min.js | md5sum
 md5sum /var/lib/nss/app/node_modules/mashlib/dist/mashlib.min.js                                           # identical
+# banners: expected no X-Powered-By; Server without version (absent with §10.8)
+for h in solidweb.org alice.solidweb.org solidweb.me; do
+  echo "== $h"; curl -sI --resolve $h:443:$IP https://$h/ | grep -iE '^(server|x-powered-by):' || echo "(none)"; done
+# NSS 6.1.0 conditional request: ETag, then 304
+E=$(curl -sI --resolve alice.solidweb.org:443:$IP https://alice.solidweb.org/mashlib.min.js | tr -d '\r' | awk -F': ' 'tolower($1)=="etag"{print $2}')
+curl -s -o /dev/null -w "%{http_code}\n" --resolve alice.solidweb.org:443:$IP -H "If-None-Match: $E" https://alice.solidweb.org/mashlib.min.js   # 304
 ```
 
 CSS root answers `401` while no root pod exists; monitor the discovery URL instead.
@@ -893,7 +939,7 @@ sudo -u nss bash -c '
   git checkout -- package.json package-lock.json            # drop the mashlib override
   git fetch --depth 1 origin tag <NEW_TAG> && git checkout <NEW_TAG>
   npm ci --omit=dev
-  npm install mashlib@3.1.2 --omit=dev --prefer-online
+  npm install mashlib@3.1.2 --omit=dev --prefer-online     # npm 10.x: add --legacy-peer-deps (§7.2)
 '
 sudo -u nss bash -c 'source /home/nss/.nvm/nvm.sh && pm2 restart nss'
 
@@ -914,7 +960,7 @@ Backups (before the migration): `/var/lib/nss/{data,.db,config}`, `/var/lib/css/
 
 ## 16. Caveats
 
-Environment of all tests: sandbox, root user, **Node 24.11.0 / npm 11.6.1** (npm version assumed to match the Node 24.11.0 bundle; not verified), pm2 7.1.4, nginx **1.24.0**, self-signed certificates, no IPv6, no systemd. The manual certificate flow ran with **certbot 4.0.0 (acme 4.0.0) against Pebble 2.10.3** (local test ACME server with a mock DNS), driven by a script that plays the operator. No Let's Encrypt, Hosteurope DNS or SMTP access.
+Environment of all tests: sandbox (the integration run of the document's own files used the unprivileged users `nss` and `css` with a symlink for the nvm Node path; other tests ran as root), **Node 24.11.0 / npm 11.6.1** (npm version assumed to match the Node 24.11.0 bundle; not verified), pm2 7.1.4, nginx **1.24.0**, self-signed certificates, no IPv6, no systemd. The manual certificate flow ran with **certbot 4.0.0 (acme 4.0.0) against Pebble 2.10.3** (local test ACME server with a mock DNS), driven by a script that plays the operator. No Let's Encrypt, Hosteurope DNS or SMTP access.
 
 **Not verified / limits**
 
@@ -922,7 +968,7 @@ Environment of all tests: sandbox, root user, **Node 24.11.0 / npm 11.6.1** (npm
 - Real issuance at Let's Encrypt; the interactive keep/replace prompt without `--force-renewal`; behaviour of Trixie's packaged certbot beyond the flags and flows tested.
 - IPv6: nginx `[::]` listeners, AAAA end-to-end, ufw v6, and whether the VM owns `2a00:1169:111:43e0::`.
 - `http2 on;` needs nginx ≥ 1.25.1; Trixie ships 1.26.3 (Debian package tracker), so it is supported, but the sandbox (nginx 1.24) could not exercise it. Debian's tracker lists open nginx security issues for trixie (e.g. CVE-2026-60005 in `ngx_http_slice_module`, which these configs do not use); apply updates.
-- Boot start via systemd; reboot behaviour; e-mail delivery (SendPulse); `Secure` flag of the NSS session cookie after login (code reading only).
+- nvm itself and the boot start via systemd (the integration run used a symlink `/home/<user>/.nvm/versions/node/v24.11.0/bin/node` to the Node 24.11.0 binary and started pm2 by hand); reboot behaviour; e-mail delivery (SendPulse); `Secure` flag of the NSS session cookie after login (code reading only).
 - CSS account creation/login and CSS notification WebSockets through nginx (discovery, static assets and the `401` root were tested through nginx; pod creation was tested on the server via a seed config).
 - Quota enforcement at 50 MB; the claim that the old solidweb.me had no quota is derived from its config, not from the old server.
 - Long-run stability and real-load memory; CSS memory measured with empty data.
@@ -934,12 +980,22 @@ Environment of all tests: sandbox, root user, **Node 24.11.0 / npm 11.6.1** (npm
 - **Manual renewal is a recurring operational risk:** a missed cycle means an expired certificate on both domains. With 64-day (from 2027-02-10) and 45-day (from 2028-02-16) certificates the cadence is 4 weeks, not 3 months (§6.1).
 - `--no-autorenew` must be passed on every manual run; omitting it re-enables auto-renewal and a due lineage then blocks `certbot renew` (§6.5).
 - CSS memory limit 1G instead of the requested 512M (§9.3).
-- NSS 6.0.0 dependency `@inrupt/solid-client-authn-core@3.1.1` declares Node `^20 || ^22`; Node 24 works in tests but is outside upstream's declared range. The mashlib 3.1.2 override is outside NSS's declared range (`^2.0.0`) and is lost on every NSS update (§15).
-- `npm install` of the override re-resolves part of the dependency tree (observed: added 155 / removed 30 / changed 40).
+- NSS 6.1.0 installs on Node 24.11.0 with one npm `EBADENGINE` warning (`kvplus-files@0.0.4`, `^6.0`). NSS requires Node ≥ 22.14.0 and its Docker image targets Node 22 (changelog), so Node 24 is outside what upstream documents as targeted. NSS logs one `DEP0169` (`url.parse()`) deprecation warning at start (observed). The mashlib 3.1.2 override is outside NSS's declared range (`^2.2.2`) and is lost on every NSS update (§15).
+- `npm install` of the override re-resolves part of the dependency tree (observed on npm 11.6.1: added 141 / removed 84 / changed 41).
 - NSS/CSS listen on all interfaces; protection is ufw only. `proxy_ssl_verify off` on the loopback hop.
 - The catch-all changes behaviour of the existing nginx (§10.3); the claim about the current implicit default is inferred.
 - Old data may exceed the new quota; WebIDs depend on identical hostnames, so staging cannot use temporary domains.
-- Sandbox pm2 memory numbers (169 / 478–551 MB) will differ on the box.
+- Sandbox pm2 memory numbers (NSS 160–171 MB, CSS 440–551 MB) will differ on the box.
+
+**Banner removal (scope: nginx `Server` header, `X-Powered-By`, NSS welcome page): limits**
+
+- Obscurity only; it is not an access control and does not stop fingerprinting by behaviour.
+- `server_tokens off` leaves `Server: nginx`. Complete removal needs the headers-more module (§10.8); it was tested with the Ubuntu package on nginx 1.24, the Debian package (1:0.38-2, ABI 1.26.3) was not installed here. Pages generated by nginx itself (e.g. 502) still print `nginx`.
+- `X-Powered-By` is present on both backends (`solid-server/6.1.0`, `Community Solid Server`) and absent through nginx (observed). NSS still names the header in `Access-Control-Expose-Headers`. mashlib 3.1.2 contains no reference to `x-powered-by` (0 occurrences in `mashlib.min.js` and `databrowser.html`); other Solid apps were not checked.
+- The CSS account UI (`/.account/`) still contains the product name "Community Solid Server" (observed, 1 match); not changed.
+- NSS 401 page, `/login` page and the welcome page (after §7.5) contain no version string (checked for `solid-server`, `node solid server`, `6.1.0`); other pages were not checked.
+- Protocol responses identify a Solid server regardless (e.g. `Updates-Via`, `/.well-known/openid-configuration`); clients need them and they are not touched.
+- A migrated NSS `index.html` carries the old server's version line: repeat §7.5 after the migration.
 
 ---
 
@@ -963,6 +1019,10 @@ Environment of all tests: sandbox, root user, **Node 24.11.0 / npm 11.6.1** (npm
 | Failures for some clients after AAAA | IPv6 path broken → remove AAAA at Hosteurope (§4.4) |
 | Seeded/old CSS account survives a reset | Hidden `.internal` not deleted (§12.3) |
 | `nginx -t`: `"ssl_stapling" ignored` | Harmless; remove stapling lines |
+| `nginx -t`: `"server_tokens" directive is duplicate` | `server_tokens` already set in the http context; keep one (§3, §10.1); message observed |
+| `nginx -t`: `unknown directive "more_clear_headers"` | headers-more module not installed or not loaded (§10.8); message observed |
+| `X-Powered-By` visible in responses | `proxy_hide_header X-Powered-By;` missing in the proxied location (§10.4, §10.5) |
+| NSS welcome page shows the version again | `index.html` was replaced or migrated; repeat §7.5 |
 
 ---
 
@@ -970,11 +1030,6 @@ Environment of all tests: sandbox, root user, **Node 24.11.0 / npm 11.6.1** (npm
 
 | Item | Result | Basis |
 |---|---|---|
-| NSS 6.0.0 engines ≥ 22.14.0; CSS 7.3.1 ≥ 18; no native modules | confirmed | npm metadata |
-| NSS npm tarball lacks `.acl` dotfiles; git tag has them | confirmed | tarball listing, start failure |
-| NSS (git tag, `npm ci`, mashlib override) on Node 24.11.0 | starts with TLS; discovery 200; `mashlib.min.js` md5 identical to 3.1.2 | run |
-| NSS via nginx (TLS on loopback), Node 24.11.0 | root 200; issuer = `https://solidweb.org`; account creation (`useEmail:false`) → 302 `https://alice.solidweb.org`; pod via wildcard Host 200 `text/turtle`; `Updates-Via: wss://alice.solidweb.org`; WebSocket upgrade 101 | run |
-| NSS under pm2 7.1.4 (ecosystem file, `interpreter`, `args`) | online, 0 restarts, root 200 via nginx | run |
 | CSS 7.3.1 + final config + e-mail file + quota import on Node 24.11.0 | starts; seeded account + pod created; discovery `https://solidweb.me/…`; root 401; `mashlib.min.js` 200 | run |
 | CSS under pm2 | online, 0 restarts; discovery and mashlib via nginx OK | run |
 | CSS RSS | 478–551 MB (default heap), 454–463 MB (`--max-old-space-size=256`) | measured |
@@ -988,13 +1043,25 @@ Environment of all tests: sandbox, root user, **Node 24.11.0 / npm 11.6.1** (npm
 | Directory hooks with `certonly` | deploy hook: not on first issuance, runs on re-issue with `RENEWED_LINEAGE` and `RENEWED_DOMAINS`; post hook: runs on both | run |
 | certbot 4.0.0 flags `--manual`, `--preferred-challenges`, `--no-autorenew`, `--force-renewal`, `--cert-name`, `--dry-run`, `--deploy-hook` | present and working | `--help`, runs |
 | Let's Encrypt: 64-day default lifetime and 10-day authorization reuse from 2027-02-10 (last 90-day certificate expires 2027-05-11); 45-day lifetime and 7-hour reuse from 2028-02-16; renew at about 2/3 of lifetime; manual renewal not recommended | confirmed | both announcements (2025-12-02, 2026-10-07) re-read |
+| CSS 7.3.1 engines Node ≥ 18; the dependency lists of NSS 6.0.0 and CSS 7.3.1 contain no native modules (npm metadata; the NSS 6.1.0 list was not re-checked) | confirmed | npm metadata |
+| NSS 6.1.0: git tag `v6.1.0` and npm release (2026-12-24) exist; engines Node ≥ 22.14.0; depends on `mashlib ^2.2.2` | confirmed | `git ls-remote`, npm metadata |
+| NSS 6.0.0 npm tarball lacks `.acl` dotfiles (start fails); 6.1.0 tarball holds 11 `.acl` files and the changelog states the fix; git tag has them | confirmed | tarball listings, changelog |
+| NSS 6.1.0 from the git tag on Node 24.11.0 / npm 11.6.1: `npm ci --omit=dev` exit 0 with one `EBADENGINE` block (`kvplus-files@0.0.4`); plain mashlib override exit 0 (added 141, removed 84, changed 41), version 3.1.2 | observed | run |
+| NSS 6.1.0 on npm 10.9.9 (Node 22.24.0): plain override aborts with `Cannot read properties of null (reading 'edgesOut')`; with `--legacy-peer-deps` it succeeds (added 124, removed 566, changed 32) | observed | run |
+| Source claims of §7.3 re-read on 6.1.0: TLS and `Secure` cookies only with `sslKey`; no trust-proxy handling; `app.listen(port)` without host; cookie domain; `Updates-Via` from `resolveUrl(req.hostname)`; `ensureWelcomePage` creates `index.html` only if absent; blacklist file. 6.0.0 → 6.1.0 differences are in `create-server`, the GET/PATCH/POST/PUT handlers, `header`, `ldp*`, `utils`, `options`, plus new `etag.mjs` and `preconditions.mjs` | confirmed | diff, grep |
+| **Integration run of the document's own files on Node 24.11.0** (pm2 7.1.4 as the unprivileged users `nss` and `css`, users and directories created with the document's commands, nginx 1.24 with the 6 nginx blocks, IPv4 copy, `http2 on;` removed; NSS config with `useEmail: false`; self-signed certificates; nvm path replaced by a symlink): NSS 6.1.0 and CSS 7.3.1 online | observed | run |
+| §12.2 block executed unchanged (`IP=127.0.0.1`): 301s incl. `www` one-hop, discovery documents, SANs, catch-all exits 35/52, pod 200 with `Updates-Via: wss://alice.solidweb.org`, WebSocket upgrade 101, mashlib hash identical, banners (no `X-Powered-By`; `Server: nginx` without version), ETag then `If-None-Match` → 304 | observed | run |
+| `X-Powered-By` on the backends (`solid-server/6.1.0`; `Community Solid Server`) and absent through nginx; NSS 401/login/welcome pages free of version strings; CSS `/.account/` page contains the product name | observed | run |
+| `"server_tokens" directive is duplicate` and `unknown directive "more_clear_headers"` messages | observed | `nginx -t` |
+| headers-more: `more_clear_headers Server;` removes `Server` on 200 and 404 (error-page body keeps `nginx`); Debian trixie package `libnginx-mod-http-headers-more-filter` 1:0.38-2 for nginx ABI 1.26.3 | tested with Ubuntu package; Debian package page | run, package pages |
+| §7.5 block executed: matching lines 1 → 0, welcome page still served (200 `text/html`) | observed | run |
+| §11.1 permission audit executed: output equals the expected list | observed | run |
+| NSS 6.1.0 under pm2: RSS 160–171 MB; one `DEP0169` warning logged | observed | run |
 | nginx `http2` directive since 1.25.1 (`listen … http2` deprecated); `ssl_reject_handshake` since 1.19.4 | confirmed | nginx.org docs, release notes |
 | Let's Encrypt ended OCSP; stapling only warns | confirmed | Let's Encrypt announcement, community reports |
 | Netdata option names (`url`; `path`+`log_type`; `source`; `url`+`status_accepted`; `domains`+`network`; `include`) | confirmed | master config schemas |
-| `EBADENGINE` on Node 24: inrupt authn-core `^20 \|\| ^22`, kvplus-files `^6.0` | observed | npm output |
-| Plain `npm install mashlib@3.1.2` | fails on npm 10.9 (`edgesOut`), succeeds on npm 11.6.1 | run |
 | Debian 13 (trixie, stable) ships nginx 1.26.3 | confirmed | Debian package tracker; supports `http2 on;` (≥ 1.25.1) |
 | Config files of this document vs the configs that were run: CSS config (imports and graph), CSS e-mail config identical; NSS config identical except paths and the e-mail block (`useEmail: true`, SMTP not exercised) | compared | script |
-| Cross-check of this file: 37 fenced blocks (3 JSON parsed, 2 JS `node --check` on Node 24.11.0, 1 YAML parsed, 23 bash `bash -n` with placeholders substituted, 6 nginx blocks assembled and tested with `nginx -t` on 1.24 with `http2 on;` and IPv6 listeners removed); 66 section references all resolve; tables well-formed | no errors | script |
+| Cross-check of this file: 41 fenced blocks (3 JSON parsed; 2 JS `node --check` on Node 24.11.0; 1 YAML parsed; 26 bash `bash -n` with placeholders substituted; 6 nginx blocks assembled and tested with `nginx -t` on 1.24 with `http2 on;` and IPv6 listeners removed); 91 section references all resolve; tables well-formed; the JSON, JS, nginx and several bash blocks were additionally executed in the integration run | no errors | script, run |
 
-*v5 — solidweb.org + solidweb.me on 92.205.60.157 · Debian 13 · Node 24.11.0 · pm2 · manual DNS-01 · December 2026*
+*v6 — solidweb.org + solidweb.me on 92.205.60.157 · Debian 13 · Node 24.11.0 · NSS 6.1.0 · CSS 7.3.1 · pm2 · manual DNS-01 · December 2026*
